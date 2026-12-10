@@ -20,7 +20,7 @@ npm run dev
 
 By default, Vite proxies `/api` requests to `http://127.0.0.1:8000`, where the
 `brave-service` API should be running. Set `BACKEND_URL` to use a different
-local API host. The admin board is available directly at `/#admin`; there is no
+local API host. The admin board is available directly at `/admin`; there is no
 admin link in the public navigation.
 
 For a separately hosted API, set `VITE_API_URL` to its API prefix, for example

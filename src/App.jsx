@@ -706,7 +706,9 @@ function AdminLogin({ onLogin, busy, error }) {
 }
 
 export default function App() {
-  const [isAdmin, setIsAdmin] = useState(window.location.hash === "#admin");
+  const [isAdmin, setIsAdmin] = useState(
+    window.location.pathname.replace(/\/+$/, "") === "/admin" || window.location.hash === "#admin",
+  );
   const [token, setToken] = useState(() => localStorage.getItem("brave-admin-token") || "");
   const [loginError, setLoginError] = useState("");
   const [loggingIn, setLoggingIn] = useState(false);
@@ -714,14 +716,17 @@ export default function App() {
 
   useEffect(() => {
     function syncAdminRoute() {
-      setIsAdmin(window.location.hash === "#admin");
+      setIsAdmin(
+        window.location.pathname.replace(/\/+$/, "") === "/admin" || window.location.hash === "#admin",
+      );
     }
     window.addEventListener("hashchange", syncAdminRoute);
     return () => window.removeEventListener("hashchange", syncAdminRoute);
   }, []);
 
   function showHome() {
-    history.replaceState(null, "", `${window.location.pathname}${window.location.search}`);
+    const homePath = window.location.pathname.replace(/\/admin\/?$/, "/");
+    history.replaceState(null, "", `${homePath}${window.location.search}`);
     setIsAdmin(false);
     setLoginError("");
   }
