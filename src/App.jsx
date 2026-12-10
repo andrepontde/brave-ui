@@ -301,29 +301,60 @@ function PublicPage({ notice }) {
   );
 }
 
-function EventForm({ onCreate, busy, error }) {
-  const [form, setForm] = useState({
-    name: "", description: "", starts_at: "", ends_at: "", venue: "",
-    eventbrite_id: "", eventbrite_url: "", status: "published",
-  });
+function dateTimeLocalValue(value) {
+  if (!value) return "";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "";
+  return new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+}
+
+function AdminModal({ title, onClose, children }) {
+  return (
+    <div
+      className="admin-modal-backdrop"
+      onMouseDown={(event) => {
+        if (event.target === event.currentTarget) onClose();
+      }}
+    >
+      <section className="admin-modal" role="dialog" aria-modal="true" aria-labelledby="admin-modal-title">
+        <div className="admin-modal-heading">
+          <h2 id="admin-modal-title">{title}</h2>
+          <button className="admin-modal-close" type="button" onClick={onClose} aria-label="Close dialog">×</button>
+        </div>
+        {children}
+      </section>
+    </div>
+  );
+}
+
+function EventForm({ event, onSave, onCancel, busy, error }) {
+  const statuses = ["published", "draft", "cancelled"];
+  const [form, setForm] = useState(() => ({
+    name: event?.name || "",
+    description: event?.description || "",
+    starts_at: dateTimeLocalValue(event?.starts_at),
+    ends_at: dateTimeLocalValue(event?.ends_at),
+    venue: event?.venue || "",
+    eventbrite_id: event?.eventbrite_id || "",
+    eventbrite_url: event?.eventbrite_url || "",
+    status: event?.status || "published",
+  }));
   function update(field, value) {
     setForm((current) => ({ ...current, [field]: value }));
   }
-  function submit(event) {
-    event.preventDefault();
+  function submit(submitEvent) {
+    submitEvent.preventDefault();
     const payload = {
-      ...form,
+      name: form.name.trim(),
+      description: form.description.trim() || (event ? "" : null),
       starts_at: new Date(form.starts_at).toISOString(),
-      ends_at: form.ends_at ? new Date(form.ends_at).toISOString() : null,
-      eventbrite_id: form.eventbrite_id || null,
-      eventbrite_url: form.eventbrite_url || null,
-      venue: form.venue || null,
-      description: form.description || null,
+      ends_at: form.ends_at ? new Date(form.ends_at).toISOString() : event?.ends_at || null,
+      venue: form.venue.trim() || (event ? "" : null),
+      eventbrite_url: form.eventbrite_url.trim() || null,
+      status: form.status,
     };
-    onCreate(payload, () => setForm({
-      name: "", description: "", starts_at: "", ends_at: "", venue: "",
-      eventbrite_id: "", eventbrite_url: "", status: "published",
-    }));
+    if (!event) payload.eventbrite_id = form.eventbrite_id.trim() || null;
+    onSave(payload);
   }
   return (
     <form className="admin-event-form" onSubmit={submit}>
@@ -331,20 +362,77 @@ function EventForm({ onCreate, busy, error }) {
         <label>Event name<input required maxLength="255" value={form.name} onChange={(e) => update("name", e.target.value)} /></label>
         <label>Location<input maxLength="255" placeholder="Dublin 2" value={form.venue} onChange={(e) => update("venue", e.target.value)} /></label>
         <label>Starts<input required type="datetime-local" value={form.starts_at} onChange={(e) => update("starts_at", e.target.value)} /></label>
-        <label>Ends <span className="optional">(optional)</span><input type="datetime-local" value={form.ends_at} onChange={(e) => update("ends_at", e.target.value)} /></label>
+        <label>Ends <span className="optional">(optional)</span><input type="datetime-local" value={form.ends_at} onChange={(e) => update("ends_at", e.target.value)} />{event?.ends_at && <span className="admin-form-hint">The current API can’t clear an existing end time.</span>}</label>
         <label className="form-wide">Description<textarea rows="3" value={form.description} onChange={(e) => update("description", e.target.value)} /></label>
-        <label>Eventbrite ID <span className="optional">(paid events)</span><input value={form.eventbrite_id} onChange={(e) => update("eventbrite_id", e.target.value)} /></label>
-        <label>Eventbrite checkout URL<input type="url" placeholder="https://" value={form.eventbrite_url} onChange={(e) => update("eventbrite_url", e.target.value)} /></label>
+        {!event && <label>Eventbrite ID <span className="optional">(leave blank for an event created here)</span><input value={form.eventbrite_id} onChange={(e) => update("eventbrite_id", e.target.value)} /></label>}
+        <label className={event ? "form-wide" : ""}>Event link<input type="url" placeholder="https://" value={form.eventbrite_url} onChange={(e) => update("eventbrite_url", e.target.value)} /></label>
       </div>
+      {event?.eventbrite_id && <p className="admin-form-hint">This Eventbrite ID is managed by Eventbrite and can’t be changed here.</p>}
       {error && <p className="form-error" role="alert">{error}</p>}
       <div className="form-actions">
         <label className="status-select">Visibility
           <select value={form.status} onChange={(e) => update("status", e.target.value)}>
-            <option value="published">Published</option>
-            <option value="draft">Draft</option>
+            {!statuses.includes(form.status) && <option value={form.status}>{form.status}</option>}
+            {statuses.map((status) => <option key={status} value={status}>{status}</option>)}
           </select>
         </label>
-        <button className="button button-dark" disabled={busy}>{busy ? "Creating…" : "Create event"} <span aria-hidden="true">↗</span></button>
+        <div className="admin-form-buttons">
+          <button className="button button-dark" disabled={busy}>{busy ? "Saving…" : event ? "Save event" : "Create event"}</button>
+          <button className="button button-outline" type="button" onClick={onCancel} disabled={busy}>Cancel</button>
+        </div>
+      </div>
+    </form>
+  );
+}
+
+function BookingForm({ booking, events, defaultEventId, onSave, onCancel, busy, error }) {
+  const statuses = ["pending", "confirmed", "cancelled", "unpaid"];
+  const [form, setForm] = useState(() => ({
+    event_id: booking?.event_id || defaultEventId || "",
+    attendee_name: booking?.attendee_name || "",
+    attendee_email: booking?.attendee_email || "",
+    attendee_phone: booking?.attendee_phone || "",
+    status: booking?.status || "pending",
+    booking_reference: booking?.booking_reference || "",
+  }));
+  function update(field, value) {
+    setForm((current) => ({ ...current, [field]: value }));
+  }
+  function submit(event) {
+    event.preventDefault();
+    const payload = {
+      event_id: form.event_id,
+      attendee_name: form.attendee_name.trim(),
+      attendee_email: form.attendee_email.trim(),
+      attendee_phone: form.attendee_phone.trim() || null,
+      status: form.status,
+    };
+    if (booking) payload.booking_reference = form.booking_reference.trim();
+    onSave(payload);
+  }
+  return (
+    <form className="admin-event-form" onSubmit={submit}>
+      <div className="admin-form-grid">
+        <label className="form-wide">Event
+          <select required value={form.event_id} onChange={(e) => update("event_id", e.target.value)}>
+            {events.map((event) => <option key={event.id} value={event.id}>{event.name}</option>)}
+          </select>
+        </label>
+        <label>Attendee name<input required maxLength="255" value={form.attendee_name} onChange={(e) => update("attendee_name", e.target.value)} /></label>
+        <label>Email address<input required type="email" value={form.attendee_email} onChange={(e) => update("attendee_email", e.target.value)} /></label>
+        <label>Phone <span className="optional">(optional)</span><input maxLength="50" value={form.attendee_phone} onChange={(e) => update("attendee_phone", e.target.value)} /></label>
+        <label>Status
+          <select value={form.status} onChange={(e) => update("status", e.target.value)}>
+            {!statuses.includes(form.status) && <option value={form.status}>{form.status}</option>}
+            {statuses.map((status) => <option key={status} value={status}>{status}</option>)}
+          </select>
+        </label>
+        {booking && <label className="form-wide">Booking reference<input required maxLength="255" value={form.booking_reference} onChange={(e) => update("booking_reference", e.target.value)} /></label>}
+      </div>
+      {error && <p className="form-error" role="alert">{error}</p>}
+      <div className="admin-form-buttons">
+        <button className="button button-dark" disabled={busy}>{busy ? "Saving…" : booking ? "Save booking" : "Add booking"}</button>
+        <button className="button button-outline" type="button" onClick={onCancel} disabled={busy}>Cancel</button>
       </div>
     </form>
   );
@@ -370,7 +458,7 @@ function InfoPostForm({ post, onSave, onCancel, busy, error }) {
         <textarea required rows="4" value={content} onChange={(event) => setContent(event.target.value)} />
       </label>
       {error && <p className="form-error" role="alert">{error}</p>}
-      <div className="form-actions">
+      <div className="admin-form-buttons">
         <button className="button button-dark" disabled={busy}>{busy ? "Saving…" : post ? "Save changes" : "Publish note"}</button>
         <button className="button button-outline" type="button" onClick={onCancel}>Cancel</button>
       </div>
@@ -378,54 +466,55 @@ function InfoPostForm({ post, onSave, onCancel, busy, error }) {
   );
 }
 
-function EventTable({ events, onStatus, onDelete, showAll = false }) {
-  if (!events.length) return <div className="table-empty">No events here yet. Create one when you’re ready.</div>;
+function EventOrigin({ event }) {
   return (
-    <div className="table-scroll">
-      <table>
-        <thead><tr><th>EVENT</th><th>DATE</th><th>LOCATION</th><th>VISIBILITY</th><th /></tr></thead>
-        <tbody>
-          {events.map((event) => (
-            <tr key={event.id}>
-              <td className="table-primary">{event.name}</td>
-              <td>{formatDate(event.starts_at, { year: undefined })} <span className="table-sub">{formatTime(event.starts_at)}</span></td>
-              <td>{event.venue || "—"}</td>
-              <td><span className={`status-badge status-${event.status}`}>{event.status}</span></td>
-              <td className="table-actions">
-                <select aria-label={`Set ${event.name} visibility`} value={event.status} onChange={(e) => onStatus(event, e.target.value)}>
-                  <option value="published">Published</option>
-                  <option value="draft">Draft</option>
-                  <option value="cancelled">Cancelled</option>
-                </select>
-                {showAll && <button className="delete-button" onClick={() => onDelete(event)} aria-label={`Delete ${event.name}`}>×</button>}
-              </td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
+    <span className={`event-origin ${event.eventbrite_id ? "event-origin-eventbrite" : ""}`}>
+      {event.eventbrite_id ? "Eventbrite" : "Created here"}
+    </span>
+  );
+}
+
+function EventList({ events, selectedEventId, onSelect, onEdit, onDelete }) {
+  if (!events.length) return <div className="table-empty">No events yet. Create your first event to get started.</div>;
+  return (
+    <div className="admin-event-list">
+      {events.map((event) => (
+        <article className={`admin-event-item ${selectedEventId === event.id ? "selected" : ""}`} key={event.id}>
+          <button className="admin-event-choice" onClick={() => onSelect(event.id)} aria-pressed={selectedEventId === event.id}>
+            <span className="admin-event-choice-heading">
+              <strong>{event.name}</strong>
+              <span className={`status-badge status-${event.status}`}>{event.status}</span>
+            </span>
+            <span className="admin-event-choice-date">{formatDate(event.starts_at)} · {formatTime(event.starts_at)}</span>
+            <span className="admin-event-choice-meta"><EventOrigin event={event} />{event.venue || "Location not set"}</span>
+          </button>
+          <div className="admin-event-item-actions">
+            <button type="button" className="text-button" onClick={() => onEdit(event)}>Edit</button>
+            <button type="button" className="text-button danger-text" onClick={() => onDelete(event)}>Delete</button>
+          </div>
+        </article>
+      ))}
     </div>
   );
 }
 
-function BookingTable({ bookings, eventNames, onStatus }) {
+function BookingTable({ bookings, onEdit, onDelete }) {
   if (!bookings.length) return <div className="table-empty">No registrations yet. They’ll show up here.</div>;
   return (
     <div className="table-scroll">
       <table>
-        <thead><tr><th>PERSON</th><th>EVENT</th><th>REGISTERED</th><th>STATUS</th></tr></thead>
+        <thead><tr><th>ATTENDEE</th><th>CONTACT</th><th>REFERENCE</th><th>REGISTERED</th><th>STATUS</th><th /></tr></thead>
         <tbody>
           {bookings.map((booking) => (
             <tr key={booking.id}>
-              <td><span className="table-primary">{booking.attendee_name}</span><span className="table-sub">{booking.attendee_email}</span></td>
-              <td>{eventNames[booking.event_id] || "Event"}</td>
+              <td className="table-primary">{booking.attendee_name}</td>
+              <td>{booking.attendee_email}<span className="table-sub">{booking.attendee_phone || "No phone"}</span></td>
+              <td>{booking.booking_reference}</td>
               <td>{formatDate(booking.booked_at, { year: undefined })}</td>
-              <td>
-                <select className={`booking-status status-${booking.status}`} aria-label={`Set ${booking.attendee_name} registration status`} value={booking.status} onChange={(e) => onStatus(booking, e.target.value)}>
-                  <option value="pending">Pending</option>
-                  <option value="confirmed">Confirmed</option>
-                  <option value="cancelled">Cancelled</option>
-                  <option value="unpaid">Unpaid</option>
-                </select>
+              <td><span className={`status-badge status-${booking.status}`}>{booking.status}</span></td>
+              <td className="admin-row-actions">
+                <button type="button" className="text-button" onClick={() => onEdit(booking)}>Edit</button>
+                <button type="button" className="text-button danger-text" onClick={() => onDelete(booking)}>Delete</button>
               </td>
             </tr>
           ))}
@@ -436,14 +525,16 @@ function BookingTable({ bookings, eventNames, onStatus }) {
 }
 
 function AdminBoard({ token, onLogout }) {
-  const [tab, setTab] = useState("overview");
+  const [tab, setTab] = useState("events");
   const [events, setEvents] = useState([]);
   const [bookings, setBookings] = useState([]);
   const [infoPosts, setInfoPosts] = useState([]);
+  const [selectedEventId, setSelectedEventId] = useState(null);
+  const [modal, setModal] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
-  const [formError, setFormError] = useState("");
-  const [saving, setSaving] = useState(false);
+  const [modalError, setModalError] = useState("");
+  const [savingModal, setSavingModal] = useState(false);
   const [infoPostError, setInfoPostError] = useState("");
   const [savingInfoPost, setSavingInfoPost] = useState(false);
   const [creatingInfoPost, setCreatingInfoPost] = useState(false);
@@ -460,6 +551,7 @@ function AdminBoard({ token, onLogout }) {
       setEvents(eventData);
       setBookings(bookingData);
       setInfoPosts(infoPostData);
+      setSelectedEventId((current) => current || eventData[0]?.id || null);
     } catch (requestError) {
       setError(requestError.message);
       if (requestError.message.toLowerCase().includes("credential") || requestError.message.toLowerCase().includes("token")) onLogout();
@@ -470,31 +562,33 @@ function AdminBoard({ token, onLogout }) {
 
   useEffect(() => { refresh(); }, [token]);
 
-  const eventNames = useMemo(() => Object.fromEntries(events.map((event) => [event.id, event.name])), [events]);
-  const upcoming = events.filter((event) => new Date(event.starts_at) >= new Date());
-  const pendingCount = bookings.filter((booking) => booking.status === "pending").length;
+  const selectedEvent = events.find((event) => event.id === selectedEventId) || null;
+  const selectedBookings = bookings.filter((booking) => booking.event_id === selectedEventId);
 
-  async function createEvent(payload, reset) {
-    setSaving(true);
-    setFormError("");
-    try {
-      await apiRequest("/admin/event", { method: "POST", token, body: JSON.stringify(payload) });
-      reset();
-      await refresh();
-      setTab("events");
-    } catch (requestError) {
-      setFormError(requestError.message);
-    } finally {
-      setSaving(false);
-    }
+  function openModal(nextModal) {
+    setModalError("");
+    setModal(nextModal);
   }
 
-  async function updateEventStatus(event, status) {
+  async function saveEvent(payload) {
+    setSavingModal(true);
+    setModalError("");
     try {
-      await apiRequest(`/admin/event/${event.id}`, { method: "PUT", token, body: JSON.stringify({ status }) });
+      const savedEvent = await apiRequest(
+        modal.event ? `/admin/event/${modal.event.id}` : "/admin/event",
+        {
+          method: modal.event ? "PUT" : "POST",
+          token,
+          body: JSON.stringify(payload),
+        },
+      );
+      setModal(null);
       await refresh();
+      setSelectedEventId(savedEvent.id);
     } catch (requestError) {
-      setError(requestError.message);
+      setModalError(requestError.message);
+    } finally {
+      setSavingModal(false);
     }
   }
 
@@ -502,15 +596,39 @@ function AdminBoard({ token, onLogout }) {
     if (!window.confirm(`Delete “${event.name}”? This cannot be undone.`)) return;
     try {
       await apiRequest(`/admin/event/${event.id}`, { method: "DELETE", token });
+      if (selectedEventId === event.id) setSelectedEventId(null);
       await refresh();
     } catch (requestError) {
       setError(requestError.message);
     }
   }
 
-  async function updateBookingStatus(booking, status) {
+  async function saveBooking(payload) {
+    setSavingModal(true);
+    setModalError("");
     try {
-      await apiRequest(`/admin/bookings/${booking.id}`, { method: "PUT", token, body: JSON.stringify({ status }) });
+      const savedBooking = await apiRequest(
+        modal.booking ? `/admin/bookings/${modal.booking.id}` : "/admin/bookings",
+        {
+          method: modal.booking ? "PUT" : "POST",
+          token,
+          body: JSON.stringify(payload),
+        },
+      );
+      setModal(null);
+      await refresh();
+      setSelectedEventId(savedBooking.event_id);
+    } catch (requestError) {
+      setModalError(requestError.message);
+    } finally {
+      setSavingModal(false);
+    }
+  }
+
+  async function deleteBooking(booking) {
+    if (!window.confirm(`Delete the booking for ${booking.attendee_name}? This cannot be undone.`)) return;
+    try {
+      await apiRequest(`/admin/bookings/${booking.id}`, { method: "DELETE", token });
       await refresh();
     } catch (requestError) {
       setError(requestError.message);
@@ -554,131 +672,178 @@ function AdminBoard({ token, onLogout }) {
     <main className="admin-main page-width">
       <div className="admin-title-row">
         <div>
-          <div className="eyebrow">YOUR LITTLE CORNER OF THE COMMUNITY</div>
+          <div className="eyebrow">BRAVE &amp; ABROAD · WORKSPACE</div>
           <h1>Admin board</h1>
-          <p>Keep the good things growing.</p>
+          <p>Manage your events, bookings and community posts.</p>
         </div>
         <button className="button button-outline" onClick={onLogout}>Sign out</button>
       </div>
-      <div className="admin-tabs" role="tablist" aria-label="Admin sections">
-        {["overview", "events", "registrations", "info"].map((item) => (
-          <button key={item} role="tab" aria-selected={tab === item} className={tab === item ? "active" : ""} onClick={() => setTab(item)}>
-            {item === "registrations" ? `Registrations${pendingCount ? ` (${pendingCount})` : ""}` : item === "info" ? "Info board" : item}
-          </button>
-        ))}
-      </div>
+      <nav className="admin-workspace-tabs" role="tablist" aria-label="Admin sections">
+        <button role="tab" aria-selected={tab === "events"} className={tab === "events" ? "active" : ""} onClick={() => setTab("events")}>
+          Events <span>{events.length}</span>
+        </button>
+        <button role="tab" aria-selected={tab === "posts"} className={tab === "posts" ? "active" : ""} onClick={() => setTab("posts")}>
+          Posts <span>{infoPosts.length}</span>
+        </button>
+      </nav>
       {error && <div className="notice-error" role="alert">{error}</div>}
       {loading ? <div className="empty-state">Loading your board…</div> : (
-        <>
-          {tab === "overview" && (
-            <>
-              <div className="stats-grid">
-                <div className="stat-card"><span>UPCOMING EVENTS</span><strong>{upcoming.length}</strong><small>on the calendar</small></div>
-                <div className="stat-card stat-lavender"><span>REGISTRATIONS</span><strong>{bookings.length}</strong><small>people joining in</small></div>
-                <div className="stat-card stat-rose"><span>TO CONFIRM</span><strong>{pendingCount}</strong><small>waiting for a little love</small></div>
+        tab === "events" ? (
+          <section className="admin-workspace-content">
+            <div className="admin-events-column">
+              <div className="admin-section-heading">
+                <div><div className="eyebrow">YOUR CALENDAR</div><h2>Events</h2></div>
+                <button className="button button-dark" onClick={() => openModal({ type: "event", event: null })}>+ New event</button>
               </div>
-              <div className="admin-panel">
-                <div className="panel-heading"><div><div className="eyebrow">WHAT’S COMING UP</div><h2>Next events</h2></div><button className="text-button" onClick={() => setTab("events")}>Manage events →</button></div>
-                <EventTable events={upcoming.slice(0, 4)} onStatus={updateEventStatus} onDelete={deleteEvent} />
-              </div>
-              <div className="admin-panel">
-                <div className="panel-heading"><div><div className="eyebrow">THE LATEST</div><h2>Recent registrations</h2></div><button className="text-button" onClick={() => setTab("registrations")}>View all →</button></div>
-                <BookingTable bookings={bookings.slice(0, 5)} eventNames={eventNames} onStatus={updateBookingStatus} />
-              </div>
-            </>
-          )}
-          {tab === "events" && (
-            <>
-              <div className="admin-panel">
-                <div className="panel-heading"><div><div className="eyebrow">ADD SOMETHING LOVELY</div><h2>Create an event</h2></div></div>
-                <EventForm onCreate={createEvent} busy={saving} error={formError} />
-              </div>
-              <div className="admin-panel">
-                <div className="panel-heading"><div><div className="eyebrow">ALL YOUR GATHERINGS</div><h2>Events</h2></div><span className="count-pill">{events.length} total</span></div>
-                <EventTable events={events} onStatus={updateEventStatus} onDelete={deleteEvent} showAll />
-              </div>
-            </>
-          )}
-          {tab === "registrations" && (
-            <div className="admin-panel">
-              <div className="panel-heading"><div><div className="eyebrow">YOUR COMMUNITY, GROWING</div><h2>Registrations</h2></div><span className="count-pill">{bookings.length} total</span></div>
-              <BookingTable bookings={bookings} eventNames={eventNames} onStatus={updateBookingStatus} />
+              <EventList
+                events={events}
+                selectedEventId={selectedEventId}
+                onSelect={setSelectedEventId}
+                onEdit={(event) => openModal({ type: "event", event })}
+                onDelete={deleteEvent}
+              />
             </div>
-          )}
-          {tab === "info" && (
-            <div className="admin-panel">
-              <div className="panel-heading">
-                <div>
-                  <div className="eyebrow">HELPFUL NOTES FOR THE COMMUNITY</div>
-                  <h2>Info board</h2>
+            <section className="admin-event-detail">
+              {selectedEvent ? (
+                <>
+                  <div className="admin-detail-heading">
+                    <div>
+                      <div className="admin-detail-kicker"><EventOrigin event={selectedEvent} /><span className={`status-badge status-${selectedEvent.status}`}>{selectedEvent.status}</span></div>
+                      <h2>{selectedEvent.name}</h2>
+                      <p>{formatDate(selectedEvent.starts_at)} · {formatTime(selectedEvent.starts_at)}{selectedEvent.venue ? ` · ${selectedEvent.venue}` : ""}</p>
+                    </div>
+                    <div className="admin-detail-actions">
+                      <button className="button button-outline" onClick={() => openModal({ type: "event", event: selectedEvent })}>Edit event</button>
+                      <button className="text-button danger-text" onClick={() => deleteEvent(selectedEvent)}>Delete</button>
+                    </div>
+                  </div>
+                  {selectedEvent.description && <p className="admin-event-description">{selectedEvent.description}</p>}
+                  <div className="admin-event-source">
+                    <span>{selectedEvent.eventbrite_id ? `Eventbrite ID · ${selectedEvent.eventbrite_id}` : "Created in Brave & Abroad"}</span>
+                    {selectedEvent.eventbrite_url
+                      ? <a href={selectedEvent.eventbrite_url} target="_blank" rel="noreferrer">Open event link ↗</a>
+                      : <span className="admin-form-hint">No event link added</span>}
+                  </div>
+                  <div className="admin-bookings-heading">
+                    <div><div className="eyebrow">ATTENDEES</div><h3>Bookings <span>{selectedBookings.length}</span></h3></div>
+                    <button className="button button-dark" onClick={() => openModal({ type: "booking", booking: null, eventId: selectedEvent.id })}>+ Add booking</button>
+                  </div>
+                  <BookingTable
+                    bookings={selectedBookings}
+                    onEdit={(booking) => openModal({ type: "booking", booking, eventId: booking.event_id })}
+                    onDelete={deleteBooking}
+                  />
+                </>
+              ) : (
+                <div className="admin-no-selection">
+                  <span className="admin-no-selection-mark">✳</span>
+                  <h2>Select an event</h2>
+                  <p>Choose an event from your calendar to see its bookings and details.</p>
                 </div>
-                {!creatingInfoPost && (
-                  <button
-                    className="button button-dark"
-                    onClick={() => {
-                      setEditingInfoPostId(null);
-                      setInfoPostError("");
-                      setCreatingInfoPost(true);
-                    }}
-                  >
-                    Write a note
-                  </button>
-                )}
-              </div>
-              {creatingInfoPost && (
+              )}
+            </section>
+          </section>
+        ) : (
+          <section className="admin-posts-workspace">
+            <div className="admin-section-heading">
+              <div><div className="eyebrow">COMMUNITY UPDATES</div><h2>Posts</h2></div>
+              {!creatingInfoPost && (
+                <button
+                  className="button button-dark"
+                  onClick={() => {
+                    setEditingInfoPostId(null);
+                    setInfoPostError("");
+                    setCreatingInfoPost(true);
+                  }}
+                >
+                  + New post
+                </button>
+              )}
+            </div>
+            {creatingInfoPost && (
+              <div className="admin-post-editor">
                 <InfoPostForm
+                  key="new-post"
                   post={null}
                   onSave={(payload) => saveInfoPost(payload)}
                   onCancel={() => setCreatingInfoPost(false)}
                   busy={savingInfoPost}
                   error={infoPostError}
                 />
-              )}
-              {infoPosts.length === 0 && !creatingInfoPost ? (
-                <div className="table-empty">No notes yet. Add the first helpful update for your community.</div>
-              ) : (
-                <div className="admin-info-list">
-                  {infoPosts.map((post) => (
-                    <article className="admin-info-card" key={post.id}>
-                      {editingInfoPostId === post.id ? (
-                        <InfoPostForm
-                          post={post}
-                          onSave={(payload) => saveInfoPost(payload, post)}
-                          onCancel={() => {
-                            setEditingInfoPostId(null);
-                            setInfoPostError("");
-                          }}
-                          busy={savingInfoPost}
-                          error={infoPostError}
-                        />
-                      ) : (
-                        <>
-                          <div>
-                            <h3>{post.title}</h3>
-                            <p>{post.content}</p>
-                          </div>
-                          <div className="admin-info-actions">
-                            <button
-                              className="text-button"
-                              onClick={() => {
-                                setCreatingInfoPost(false);
-                                setEditingInfoPostId(post.id);
-                                setInfoPostError("");
-                              }}
-                            >
-                              Edit
-                            </button>
-                            <button className="text-button danger-text" onClick={() => deleteInfoPost(post)}>Delete</button>
-                          </div>
-                        </>
-                      )}
-                    </article>
-                  ))}
-                </div>
-              )}
-            </div>
-          )}
-        </>
+              </div>
+            )}
+            {infoPosts.length === 0 && !creatingInfoPost ? (
+              <div className="table-empty">No posts yet. Publish an update for your community.</div>
+            ) : (
+              <div className="admin-post-list">
+                {infoPosts.map((post) => (
+                  <article className="admin-post-card" key={post.id}>
+                    {editingInfoPostId === post.id ? (
+                      <InfoPostForm
+                        key={post.id}
+                        post={post}
+                        onSave={(payload) => saveInfoPost(payload, post)}
+                        onCancel={() => {
+                          setEditingInfoPostId(null);
+                          setInfoPostError("");
+                        }}
+                        busy={savingInfoPost}
+                        error={infoPostError}
+                      />
+                    ) : (
+                      <>
+                        <div className="admin-post-content">
+                          <div className="eyebrow">COMMUNITY POST</div>
+                          <h3>{post.title}</h3>
+                          <p>{post.content}</p>
+                        </div>
+                        <div className="admin-info-actions">
+                          <button
+                            className="text-button"
+                            onClick={() => {
+                              setCreatingInfoPost(false);
+                              setEditingInfoPostId(post.id);
+                              setInfoPostError("");
+                            }}
+                          >
+                            Edit
+                          </button>
+                          <button className="text-button danger-text" onClick={() => deleteInfoPost(post)}>Delete</button>
+                        </div>
+                      </>
+                    )}
+                  </article>
+                ))}
+              </div>
+            )}
+          </section>
+        )
+      )}
+      {modal?.type === "event" && (
+        <AdminModal title={modal.event ? "Edit event" : "Create event"} onClose={() => setModal(null)}>
+          <EventForm
+            key={modal.event?.id || "new-event"}
+            event={modal.event}
+            onSave={saveEvent}
+            onCancel={() => setModal(null)}
+            busy={savingModal}
+            error={modalError}
+          />
+        </AdminModal>
+      )}
+      {modal?.type === "booking" && (
+        <AdminModal title={modal.booking ? "Edit booking" : "Add booking"} onClose={() => setModal(null)}>
+          <BookingForm
+            key={modal.booking?.id || `new-booking-${modal.eventId}`}
+            booking={modal.booking}
+            events={events}
+            defaultEventId={modal.eventId}
+            onSave={saveBooking}
+            onCancel={() => setModal(null)}
+            busy={savingModal}
+            error={modalError}
+          />
+        </AdminModal>
       )}
     </main>
   );
